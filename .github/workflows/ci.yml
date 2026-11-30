@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificar:
+    name: Lint, compilación y reglas de negocio
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_dev
+          POSTGRES_DB: erp_fisi
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_fisi"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://erp:erp_dev@localhost:5433/erp_fisi?schema=public
+      # Solo para las pruebas de CI; los despliegues usan su propio secreto.
+      SESSION_SECRET: ci-solo-para-pruebas-no-usar-en-produccion
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias (genera el cliente de Prisma)
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Migraciones (tablas, CHECK, EXCLUDE y triggers)
+        run: npm run db:deploy
+
+      - name: Escenario completo hasta rectificación
+        run: npm run demo:escenario -- rectificacion
+
+      - name: Prueba de concurrencia (RN-05)
+        run: npm run demo:concurrencia
+
+      - name: Compilación de producción (incluye verificación de tipos)
+        run: npm run build
+
+  docker:
+    name: Imagen Docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Construir imagen de producción
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: produccion
+          push: false
+          tags: erp-fisi:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,5 @@
+# Finales de línea LF en el repositorio (el equipo trabaja en Windows, la imagen Docker en Linux)
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.svg text

@@ -1,0 +1,386 @@
+// ERP Académico FISI-UNMSM — esquema relacional unificado (RNF-01).
+// Las tablas y columnas usan los nombres del MER del informe (cap. 7).
+// Las restricciones que Prisma no puede expresar (CHECK, EXCLUDE, triggers)
+// están en prisma/migrations/*_restricciones_negocio/migration.sql.
+//
+// Ajustes respecto al MER original:
+//   - periodo_academico pasa de texto libre a entidad con fase (F9).
+//   - usuario (RBAC, RNF-05), auditoria (RN-07) y preferencia_docente (CU-DOC-01).
+//   - seccion.estado incluye ASIGNADA (CU-DOC-02).
+//   - horario_clase.id_aula es opcional hasta la programación de aulas (M3).
+//   - hora_inicio / hora_fin se guardan en minutos desde las 00:00 (480 = 08:00).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enumeraciones ─────────────────────────────
+
+enum Rol {
+  ESTUDIANTE
+  DOCENTE
+  DIRECTOR_DEPARTAMENTO
+  DIRECTOR_ESCUELA
+  ADMINISTRADOR
+}
+
+enum EstadoPlan {
+  ACTIVO
+  INACTIVO
+}
+
+enum TipoCurso {
+  OBLIGATORIO
+  ELECTIVO
+}
+
+enum TipoContrato {
+  NOMBRADO_TC
+  CONTRATADO_TP
+  DE
+}
+
+enum TipoAmbiente {
+  TEORIA
+  LABORATORIO
+}
+
+enum EstadoOperativo {
+  HABILITADO
+  MANTENIMIENTO
+}
+
+enum FasePeriodo {
+  PLANIFICACION
+  RECOLECCION_DISPONIBILIDAD
+  PROGRAMACION
+  MATRICULA
+  RECTIFICACION
+  EN_CURSO
+  CERRADO
+}
+
+enum EstadoSeccion {
+  PROPUESTA
+  ASIGNADA
+  HABILITADA
+  CERRADA
+}
+
+enum DiaSemana {
+  LUNES
+  MARTES
+  MIERCOLES
+  JUEVES
+  VIERNES
+  SABADO
+}
+
+enum TipoSesion {
+  TEORIA
+  LABORATORIO
+}
+
+enum CondicionAcademica {
+  REGULAR
+  OBSERVADO
+  INVICTO
+}
+
+enum EstadoAprobacion {
+  APROBADO
+  DESAPROBADO
+  CONVALIDADO
+}
+
+enum EstadoMatricula {
+  PRELIMINAR
+  OFICIALIZADA
+}
+
+enum EstadoDetalle {
+  MATRICULADO
+  CAMBIO_SECCION
+  RETIRADO
+  INCORPORADO
+}
+
+// ─────────────────────── Núcleo académico y curricular ───────────────────────
+
+model PlanEstudio {
+  idPlan       Int        @id @default(autoincrement()) @map("id_plan")
+  codigoPlan   String     @unique @map("codigo_plan")
+  anioVigencia Int        @map("anio_vigencia")
+  estado       EstadoPlan @default(ACTIVO)
+
+  cursos      Curso[]
+  estudiantes Estudiante[]
+
+  @@map("plan_estudio")
+}
+
+model Curso {
+  idCurso     Int       @id @default(autoincrement()) @map("id_curso")
+  idPlan      Int       @map("id_plan")
+  codigoCurso String    @map("codigo_curso")
+  nombreCurso String    @map("nombre_curso")
+  creditos    Int
+  cicloNivel  Int       @map("ciclo_nivel")
+  tipoCurso   TipoCurso @default(OBLIGATORIO) @map("tipo_curso")
+  horasTeoria Int       @default(2) @map("horas_teoria")
+  horasLab    Int       @default(2) @map("horas_laboratorio")
+
+  plan           PlanEstudio          @relation(fields: [idPlan], references: [idPlan])
+  requisitos     Prerrequisito[]      @relation("CursoExige")
+  esRequisitoDe  Prerrequisito[]      @relation("CursoEsRequisito")
+  secciones      Seccion[]
+  historial      HistorialAcademico[]
+  preferencias   PreferenciaDocente[]
+
+  @@unique([idPlan, codigoCurso])
+  @@map("curso")
+}
+
+model Prerrequisito {
+  idPrerrequisito  Int @id @default(autoincrement()) @map("id_prerrequisito")
+  idCurso          Int @map("id_curso")
+  idCursoRequisito Int @map("id_curso_requisito")
+
+  curso          Curso @relation("CursoExige", fields: [idCurso], references: [idCurso], onDelete: Cascade)
+  cursoRequisito Curso @relation("CursoEsRequisito", fields: [idCursoRequisito], references: [idCurso], onDelete: Cascade)
+
+  @@unique([idCurso, idCursoRequisito])
+  @@map("prerrequisito")
+}
+
+// ───────────────────────── Periodo y calendario (F9) ─────────────────────────
+
+model PeriodoAcademico {
+  idPeriodo         Int         @id @default(autoincrement()) @map("id_periodo")
+  codigo            String      @unique // ej. "2027-I"
+  fase              FasePeriodo @default(PLANIFICACION)
+  esActual          Boolean     @default(false) @map("es_actual")
+  fechaInicio       DateTime    @map("fecha_inicio") @db.Date
+  fechaFin          DateTime    @map("fecha_fin") @db.Date
+  creditosMinimos   Int         @default(12) @map("creditos_minimos")
+  creditosMaximos   Int         @default(22) @map("creditos_maximos")
+  alumnosPorSeccion Int         @default(35) @map("alumnos_por_seccion")
+
+  secciones      Seccion[]
+  disponibilidad DisponibilidadDocente[]
+  preferencias   PreferenciaDocente[]
+  historial      HistorialAcademico[]
+  matriculas     Matricula[]
+
+  @@map("periodo_academico")
+}
+
+// ───────────────────────────── Gestión docente ─────────────────────────────
+
+model Docente {
+  idDocente           Int          @id @default(autoincrement()) @map("id_docente")
+  codigoDocente       String       @unique @map("codigo_docente")
+  nombres             String
+  apellidos           String
+  correoInstitucional String       @unique @map("correo_institucional")
+  tipoContrato        TipoContrato @map("tipo_contrato")
+  maxHorasLectivas    Int          @map("max_horas_lectivas")
+
+  disponibilidad DisponibilidadDocente[]
+  preferencias   PreferenciaDocente[]
+  secciones      Seccion[]
+  usuario        Usuario?
+
+  @@map("docente")
+}
+
+model DisponibilidadDocente {
+  idDisponibilidad Int       @id @default(autoincrement()) @map("id_disponibilidad")
+  idDocente        Int       @map("id_docente")
+  idPeriodo        Int       @map("id_periodo")
+  diaSemana        DiaSemana @map("dia_semana")
+  horaInicio       Int       @map("hora_inicio")
+  horaFin          Int       @map("hora_fin")
+
+  docente Docente          @relation(fields: [idDocente], references: [idDocente], onDelete: Cascade)
+  periodo PeriodoAcademico @relation(fields: [idPeriodo], references: [idPeriodo])
+
+  @@index([idDocente, idPeriodo])
+  @@map("disponibilidad_docente")
+}
+
+model PreferenciaDocente {
+  idPreferencia Int @id @default(autoincrement()) @map("id_preferencia")
+  idDocente     Int @map("id_docente")
+  idCurso       Int @map("id_curso")
+  idPeriodo     Int @map("id_periodo")
+
+  docente Docente          @relation(fields: [idDocente], references: [idDocente], onDelete: Cascade)
+  curso   Curso            @relation(fields: [idCurso], references: [idCurso], onDelete: Cascade)
+  periodo PeriodoAcademico @relation(fields: [idPeriodo], references: [idPeriodo])
+
+  @@unique([idDocente, idCurso, idPeriodo])
+  @@map("preferencia_docente")
+}
+
+// ─────────────────────── Infraestructura y programación ───────────────────────
+
+model Aula {
+  idAula          Int             @id @default(autoincrement()) @map("id_aula")
+  pabellon        String
+  numeroAula      String          @map("numero_aula")
+  aforoMaximo     Int             @map("aforo_maximo")
+  tipoAmbiente    TipoAmbiente    @map("tipo_ambiente")
+  estadoOperativo EstadoOperativo @default(HABILITADO) @map("estado_operativo")
+  equipamiento    String?
+
+  horarios HorarioClase[]
+
+  @@unique([pabellon, numeroAula])
+  @@map("aula")
+}
+
+model Seccion {
+  idSeccion        Int           @id @default(autoincrement()) @map("id_seccion")
+  idCurso          Int           @map("id_curso")
+  idDocente        Int?          @map("id_docente")
+  idPeriodo        Int           @map("id_periodo")
+  codigoSeccion    String        @map("codigo_seccion")
+  vacantesTotales  Int           @map("vacantes_totales")
+  vacantesOcupadas Int           @default(0) @map("vacantes_ocupadas")
+  estado           EstadoSeccion @default(PROPUESTA)
+
+  curso    Curso            @relation(fields: [idCurso], references: [idCurso])
+  docente  Docente?         @relation(fields: [idDocente], references: [idDocente])
+  periodo  PeriodoAcademico @relation(fields: [idPeriodo], references: [idPeriodo])
+  horarios HorarioClase[]
+  detalles DetalleMatricula[] @relation("DetalleSeccion")
+  permutas DetalleMatricula[] @relation("DetalleSeccionOrigen")
+
+  @@unique([idCurso, idPeriodo, codigoSeccion])
+  @@index([idPeriodo, estado])
+  @@map("seccion")
+}
+
+model HorarioClase {
+  idHorario  Int        @id @default(autoincrement()) @map("id_horario")
+  idSeccion  Int        @map("id_seccion")
+  idAula     Int?       @map("id_aula")
+  diaSemana  DiaSemana  @map("dia_semana")
+  horaInicio Int        @map("hora_inicio")
+  horaFin    Int        @map("hora_fin")
+  tipoSesion TipoSesion @map("tipo_sesion")
+
+  seccion Seccion @relation(fields: [idSeccion], references: [idSeccion], onDelete: Cascade)
+  aula    Aula?   @relation(fields: [idAula], references: [idAula])
+
+  @@index([idAula, diaSemana])
+  @@map("horario_clase")
+}
+
+// ─────────────────── Alumnado, matrícula y rectificación ───────────────────
+
+model Estudiante {
+  idEstudiante        Int                @id @default(autoincrement()) @map("id_estudiante")
+  idPlan              Int                @map("id_plan")
+  codigoEstudiante    String             @unique @map("codigo_estudiante")
+  nombres             String
+  apellidos           String
+  correoInstitucional String             @unique @map("correo_institucional")
+  condicionAcademica  CondicionAcademica @default(REGULAR) @map("condicion_academica")
+  promedioPonderado   Float              @default(0) @map("promedio_ponderado")
+
+  plan       PlanEstudio          @relation(fields: [idPlan], references: [idPlan])
+  historial  HistorialAcademico[]
+  matriculas Matricula[]
+  usuario    Usuario?
+
+  @@map("estudiante")
+}
+
+model HistorialAcademico {
+  idHistorial      Int              @id @default(autoincrement()) @map("id_historial")
+  idEstudiante     Int              @map("id_estudiante")
+  idCurso          Int              @map("id_curso")
+  idPeriodo        Int              @map("id_periodo")
+  notaFinal        Float            @map("nota_final")
+  estadoAprobacion EstadoAprobacion @map("estado_aprobacion")
+
+  estudiante Estudiante       @relation(fields: [idEstudiante], references: [idEstudiante], onDelete: Cascade)
+  curso      Curso            @relation(fields: [idCurso], references: [idCurso])
+  periodo    PeriodoAcademico @relation(fields: [idPeriodo], references: [idPeriodo])
+
+  @@unique([idEstudiante, idCurso, idPeriodo])
+  @@map("historial_academico")
+}
+
+model Matricula {
+  idMatricula     Int             @id @default(autoincrement()) @map("id_matricula")
+  idEstudiante    Int             @map("id_estudiante")
+  idPeriodo       Int             @map("id_periodo")
+  fechaRegistro   DateTime        @default(now()) @map("fecha_registro")
+  totalCreditos   Int             @default(0) @map("total_creditos")
+  estadoMatricula EstadoMatricula @default(PRELIMINAR) @map("estado_matricula")
+
+  estudiante Estudiante         @relation(fields: [idEstudiante], references: [idEstudiante])
+  periodo    PeriodoAcademico   @relation(fields: [idPeriodo], references: [idPeriodo])
+  detalles   DetalleMatricula[]
+
+  @@unique([idEstudiante, idPeriodo])
+  @@map("matricula")
+}
+
+model DetalleMatricula {
+  idDetalle              Int           @id @default(autoincrement()) @map("id_detalle")
+  idMatricula            Int           @map("id_matricula")
+  idSeccion              Int           @map("id_seccion")
+  fechaTransaccion       DateTime      @default(now()) @map("fecha_transaccion")
+  estado                 EstadoDetalle
+  idSeccionOrigenPermuta Int?          @map("id_seccion_origen_permuta")
+
+  matricula     Matricula @relation(fields: [idMatricula], references: [idMatricula], onDelete: Cascade)
+  seccion       Seccion   @relation("DetalleSeccion", fields: [idSeccion], references: [idSeccion])
+  seccionOrigen Seccion?  @relation("DetalleSeccionOrigen", fields: [idSeccionOrigenPermuta], references: [idSeccion])
+
+  @@index([idSeccion, estado])
+  @@map("detalle_matricula")
+}
+
+// ─────────────────────── Seguridad y auditoría (RNF-05, RN-07) ───────────────────────
+
+model Usuario {
+  idUsuario    Int      @id @default(autoincrement()) @map("id_usuario")
+  correo       String   @unique
+  passwordHash String   @map("password_hash")
+  rol          Rol
+  nombre       String
+  activo       Boolean  @default(true)
+  idEstudiante Int?     @unique @map("id_estudiante")
+  idDocente    Int?     @unique @map("id_docente")
+
+  estudiante Estudiante?  @relation(fields: [idEstudiante], references: [idEstudiante])
+  docente    Docente?     @relation(fields: [idDocente], references: [idDocente])
+  auditoria  Auditoria[]
+
+  @@map("usuario")
+}
+
+model Auditoria {
+  idAuditoria Int      @id @default(autoincrement()) @map("id_auditoria")
+  fecha       DateTime @default(now())
+  idUsuario   Int?     @map("id_usuario")
+  accion      String
+  entidad     String
+  idEntidad   Int?     @map("id_entidad")
+  detalle     Json?
+
+  usuario Usuario? @relation(fields: [idUsuario], references: [idUsuario])
+
+  @@index([entidad, idEntidad])
+  @@map("auditoria")
+}

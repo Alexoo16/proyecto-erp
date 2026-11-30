@@ -1,0 +1,28 @@
+# Dependencias y artefactos que se regeneran dentro de la imagen
+node_modules
+.next
+out
+build
+coverage
+src/generated
+*.tsbuildinfo
+next-env.d.ts
+
+# Secretos y configuración local: nunca dentro de la imagen
+.env
+.env.*
+!.env.example
+
+# Control de versiones, editores y documentación
+.git
+.github
+.vscode
+.idea
+docs
+*.md
+!README.md
+
+# Docker
+Dockerfile
+.dockerignore
+docker-compose*.yml
